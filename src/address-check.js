@@ -12,6 +12,9 @@ import {
   readAddress,
   ZIPPOPOTAM_COUNTRIES,
 } from "./address-core.mjs";
+import { createResendTicket } from "./resend.js";
+
+export const RESEND_COMMAND = "#resend-hw";
 
 const CONFIG_KEY = "dhl-tracking-config";
 const ACTIVITY_LOG_KEY = "dhl-activity-log";
@@ -164,6 +167,34 @@ async function setLabel(issueKey, label, present) {
   });
 }
 
+// Agent comments #resend-hw: create the re-send HW ticket by hand (e.g. if the automatic one failed).
+async function manualResend(issueKey, saved) {
+  const trackingField = saved.fields?.tracking;
+  try {
+    if (!trackingField) throw new Error("Tracking number field is not configured.");
+    const sd = await jira(route`/rest/api/3/issue/${issueKey}?fields=${trackingField}`);
+    const trackingNumber = String(sd.data?.fields?.[trackingField] || "").trim();
+    if (!trackingNumber) throw new Error("This ticket has no tracking number.");
+    const result = await createResendTicket({
+      sdKey: issueKey,
+      trackingNumber,
+      dhlDescription: "",
+      config: { ...saved, resend: { hardwareProjectKey: "HW", hwLinkType: "Cloners", sdLinkType: "Problem/Incident", sdStatusAfterResend: "Sent to Hardware", ...(saved.resend || {}) } },
+      log: (line) => console.log(line),
+    });
+    if (result.created) {
+      await logActivity("info", "Re-send HW ticket created (#resend-hw)", `${result.newKey} created from ${result.oldHwKey}.${result.warnings.length ? " " + result.warnings.join(" ") : ""}`, issueKey);
+      console.log(`🔁 ${issueKey}: #resend-hw created ${result.newKey} from ${result.oldHwKey}`);
+    } else {
+      await addInternalComment(issueKey, `⚠️ Address check: #resend-hw did not create a ticket. ${result.reason}`);
+      await logActivity("warning", "Re-send HW ticket not created (#resend-hw)", result.reason, issueKey);
+    }
+  } catch (error) {
+    await addInternalComment(issueKey, `⚠️ Address check: #resend-hw failed. ${String(error).slice(0, 300)}`);
+    await logActivity("error", "Re-send HW ticket failed (#resend-hw)", String(error).slice(0, 400), issueKey);
+  }
+}
+
 export async function run(event) {
   const issueKey = event?.issue?.key;
   const commentId = event?.comment?.id;
@@ -182,6 +213,11 @@ export async function run(event) {
   }
   if (!text || isOwnReport(text)) return;
   const lower = text.toLowerCase();
+
+  if (lower.includes(RESEND_COMMAND)) {
+    await manualResend(issueKey, saved);
+    return;
+  }
   const triggered = (settings.triggerText && lower.includes(settings.triggerText.toLowerCase()))
     || (settings.command && lower.includes(settings.command.toLowerCase()));
   if (!triggered) return;
