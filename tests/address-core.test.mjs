@@ -65,3 +65,11 @@ test("adfToText reads comment bodies", () => {
   const adf = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Address Details added please send to Hardware" }] }] };
   assert.equal(adfToText(adf), "Address Details added please send to Hardware");
 });
+
+test("phone falls back to the old number field when the text field is empty", async () => {
+  const { DEFAULT_ADDRESS_CHECK, mergeAddressCheck } = await import("../src/address-core.mjs");
+  const f = DEFAULT_ADDRESS_CHECK.fields;
+  assert.equal(readAddress({ [f.phoneFallback]: 353870000000 }, f).phone, "353870000000");
+  assert.equal(readAddress({ [f.phone]: "+353 87 000 0000", [f.phoneFallback]: 1 }, f).phone, "+353 87 000 0000");
+  assert.equal(mergeAddressCheck({ fields: { phone: "customfield_10782" } }).fields.phone, "customfield_15920");
+});
