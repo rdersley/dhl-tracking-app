@@ -2,6 +2,8 @@ import { makeResolver } from "@forge/resolver";
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
 import { DEFAULT_TRACKED_STATUSES, cleanTrackedStatuses } from "./tracker-core.mjs";
+import { mergeAddressCheck } from "./address-core.mjs";
+import { MYDHL_KEY_SECRET, MYDHL_SECRET_SECRET } from "./address-check.js";
 
 const CONFIG_KEY = "dhl-tracking-config";
 const ACTIVITY_LOG_KEY = "dhl-activity-log";
@@ -79,6 +81,7 @@ function mergeConfig(saved = {}) {
     statusMappings: categoryRows(saved.statusMappings),
     trackedStatuses: cleanTrackedStatuses(saved.trackedStatuses),
     resend: { ...DEFAULT_CONFIG.resend, ...(saved.resend || {}) },
+    addressCheck: mergeAddressCheck(saved.addressCheck),
     comments: { ...DEFAULT_CONFIG.comments, ...(saved.comments || {}) }
   };
 }
@@ -161,6 +164,7 @@ export const handler = makeResolver({
     return {
       config: await getConfig(),
       hasApiKey: Boolean(await kvs.getSecret(DHL_API_KEY_SECRET)),
+      hasMyDhl: Boolean((await kvs.getSecret(MYDHL_KEY_SECRET)) && (await kvs.getSecret(MYDHL_SECRET_SECRET))),
       standardCategories: STANDARD_DHL_CATEGORIES
     };
   },
@@ -189,7 +193,23 @@ export const handler = makeResolver({
       sdStatusAfterResend: String(config.resend?.sdStatusAfterResend ?? "").trim().slice(0, 100)
     };
 
+    const ac = mergeAddressCheck(config.addressCheck);
+    const fieldId = (value) => (/^(customfield_d+|[a-z]+)$/.test(String(value || "")) ? String(value) : "");
+    config.addressCheck = {
+      enabled: ac.enabled !== false,
+      triggerText: text(ac.triggerText, "", 200),
+      command: text(ac.command, "#check-address", 50),
+      failLabel: text(ac.failLabel, "", 100).replace(/s+/g, "-"),
+      fields: Object.fromEntries(Object.entries(ac.fields).map(([k, v]) => [k, fieldId(v)])),
+      dhl: { enabled: Boolean(ac.dhl?.enabled), environment: ac.dhl?.environment === "production" ? "production" : "test" }
+    };
+
     await kvs.set(CONFIG_KEY, config);
+
+    const myKey = payload?.myDhlKey?.trim();
+    const mySecret = payload?.myDhlSecret?.trim();
+    if (myKey) await kvs.setSecret(MYDHL_KEY_SECRET, myKey);
+    if (mySecret) await kvs.setSecret(MYDHL_SECRET_SECRET, mySecret);
 
     const apiKey = payload?.dhlApiKey?.trim();
     if (apiKey) await kvs.setSecret(DHL_API_KEY_SECRET, apiKey);
@@ -205,7 +225,8 @@ export const handler = makeResolver({
 
     return {
       ok: true,
-      hasApiKey: Boolean(apiKey || (await kvs.getSecret(DHL_API_KEY_SECRET)))
+      hasApiKey: Boolean(apiKey || (await kvs.getSecret(DHL_API_KEY_SECRET))),
+      hasMyDhl: Boolean((await kvs.getSecret(MYDHL_KEY_SECRET)) && (await kvs.getSecret(MYDHL_SECRET_SECRET)))
     };
   },
 
