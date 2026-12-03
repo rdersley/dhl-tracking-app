@@ -1,5 +1,16 @@
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
+import {
+  DEFAULT_TRACKED_STATUSES,
+  buildEligibleJql,
+  cleanTrackedStatuses,
+  isTerminal,
+  terminalMarker,
+  proofOfDeliveryLinks,
+  signedForName,
+  sortByLastCheck
+} from "./tracker-core.mjs";
+import { createResendTicket } from "./resend.js";
 
 const CONFIG_KEY = "dhl-tracking-config";
 const TERMINAL_ISSUES_KEY = "dhl-terminal-issues";
@@ -40,6 +51,14 @@ const DEFAULT_CONFIG = {
     client: ""
   },
   clients: [],
+  trackedStatuses: DEFAULT_TRACKED_STATUSES,
+  resend: {
+    enabled: true,
+    hardwareProjectKey: "HW",
+    hwLinkType: "Cloners",
+    sdLinkType: "Problem/Incident",
+    sdStatusAfterResend: "Sent to Hardware"
+  },
   additionalFieldMappings: [],
   statusMappings: [],
   comments: { enabled: true }
@@ -75,6 +94,8 @@ function mergeConfig(saved = {}) {
       ? saved.additionalFieldMappings
       : [],
     statusMappings: categoryRows(saved.statusMappings),
+    trackedStatuses: cleanTrackedStatuses(saved.trackedStatuses),
+    resend: { ...DEFAULT_CONFIG.resend, ...(saved.resend || {}) },
     comments: { ...DEFAULT_CONFIG.comments, ...(saved.comments || {}) }
   };
 }
@@ -113,9 +134,6 @@ function normalise(value) {
   return String(value ?? "").trim().toLowerCase();
 }
 
-function jqlString(value) {
-  return `"${String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-}
 
 function parseJiraDate(raw) {
   if (!raw || typeof raw !== "string") return null;
@@ -291,10 +309,11 @@ async function getTerminalIssueKeys() {
   return new Set((await kvs.get(TERMINAL_ISSUES_KEY)) || []);
 }
 
-async function markTerminalIssue(issueKey) {
+async function markTerminalIssue(issueKey, trackingNumber) {
   const current = await getTerminalIssueKeys();
-  if (current.has(issueKey)) return;
-  current.add(issueKey);
+  const marker = terminalMarker(issueKey, trackingNumber);
+  if (current.has(marker)) return;
+  current.add(marker);
   await kvs.set(TERMINAL_ISSUES_KEY, [...current].slice(-5000));
 }
 
@@ -302,19 +321,7 @@ async function searchEligibleIssues(config) {
   const fields = config.fields || {};
   if (!fields.tracking) throw new Error("Tracking number field is not configured.");
 
-  let jql = `${jqlString(fields.tracking)} IS NOT EMPTY AND project = ${jqlString(config.projectKey)}`;
-
-  if (fields.client && config.clients?.length) {
-    jql += ` AND ${jqlString(fields.client)} IN (${config.clients.map(jqlString).join(", ")})`;
-  }
-
-  const terminalDeliveryValues = (config.statusMappings || [])
-    .filter((mapping) => mapping?.terminal && mapping?.deliveryStatus)
-    .map((mapping) => mapping.deliveryStatus);
-
-  if (fields.deliveryStatus && terminalDeliveryValues.length) {
-    jql += ` AND (${jqlString(fields.deliveryStatus)} IS EMPTY OR ${jqlString(fields.deliveryStatus)} NOT IN (${terminalDeliveryValues.map(jqlString).join(", ")}))`;
-  }
+  const jql = buildEligibleJql(config);
 
   const fieldsParam = [
     fields.tracking,
@@ -351,13 +358,13 @@ async function searchEligibleIssues(config) {
 
   const terminalIssueKeys = await getTerminalIssueKeys();
   return allIssues
-    .filter((issue) => !terminalIssueKeys.has(issue.key))
+    .filter((issue) => !isTerminal(terminalIssueKeys, issue.key, issue.fields?.[fields.tracking]))
     .slice(0, MAX_TOTAL_ISSUES);
 }
 
 export async function run() {
   pendingActivity = [];
-  console.log("DHL Tracking App v6.3 - storage-optimised activity logging");
+  console.log("DHL Tracking App v6.5 - tracks selected Jira statuses");
 
   const config = await getConfig();
   if (!config.enabled) {
@@ -391,16 +398,7 @@ export async function run() {
     });
   }
 
-  issues.sort((a, b) => {
-    const lastField = config.fields?.lastDhlCheck;
-    if (!lastField) return 0;
-    const aLast = a.fields[lastField];
-    const bLast = b.fields[lastField];
-    if (!aLast && !bLast) return 0;
-    if (!aLast) return -1;
-    if (!bLast) return 1;
-    return new Date(aLast) - new Date(bLast);
-  });
+  issues = sortByLastCheck(issues, config.fields?.lastDhlCheck);
 
   const toProcess = issues.slice(0, Number(config.maxPerRun || 3));
   console.log(`⚙️ Processing ${toProcess.length} issue(s): ${toProcess.map((issue) => issue.key).join(", ")}`);
@@ -465,11 +463,7 @@ export async function run() {
 
     if (category === "delivered") {
       deliveredDate = String(latest?.timestamp || shipment?.status?.timestamp || "").split("T")[0];
-      signedFor =
-        shipment?.proofOfDelivery?.recipientName ||
-        latest?.receiverName ||
-        latest?.signature ||
-        "Unknown";
+      signedFor = signedForName(shipment, latest);
 
       if (config.fields?.deliveryDate && deliveredDate) {
         fieldUpdate[config.fields.deliveryDate] = deliveredDate;
@@ -518,13 +512,37 @@ export async function run() {
         dhlCode: latestCode,
         deliveryStatus: mapping?.deliveryStatus || "",
         date: deliveredDate,
-        signedFor
+        signedFor,
+        ...proofOfDeliveryLinks(shipment)
       });
       await addInternalComment(issueKey, comment);
     }
 
+    if (category === "returnedToSender" && config.resend?.enabled !== false) {
+      try {
+        const resend = await createResendTicket({
+          sdKey: issueKey,
+          trackingNumber,
+          dhlDescription: latestDescription,
+          config,
+          log: (line) => console.log(line)
+        });
+        if (resend.created) {
+          console.log(`🔁 ${issueKey}: returned to sender, created ${resend.newKey} from ${resend.oldHwKey}`);
+          await markTerminalIssue(issueKey, trackingNumber);
+          await activity("info", "Re-send HW ticket created", `${resend.newKey} created from ${resend.oldHwKey} (returned to sender).${resend.warnings.length ? " " + resend.warnings.join(" ") : ""}`, issueKey);
+        } else {
+          console.log(`ℹ️ ${issueKey}: no re-send ticket — ${resend.reason}`);
+          await activity("warning", "Re-send HW ticket not created", resend.reason, issueKey);
+        }
+      } catch (error) {
+        console.log(`❌ ${issueKey}: re-send ticket failed — ${String(error)}`);
+        await activity("error", "Re-send HW ticket failed", String(error).slice(0, 400), issueKey);
+      }
+    }
+
     if (mapping?.terminal) {
-      await markTerminalIssue(issueKey);
+      await markTerminalIssue(issueKey, trackingNumber);
       await activity("info", "Tracking completed", `${categoryLabel} is configured as a terminal DHL state.`, issueKey);
     }
 
@@ -533,7 +551,7 @@ export async function run() {
     }
   }
 
-  console.log("✅ DHL Tracking v6.3 scheduler complete");
+  console.log("✅ DHL Tracking v6.5 scheduler complete");
   if (pendingActivity.length > 0) {
     await activity("info", "Scheduler complete", `${toProcess.length} issue(s) checked; notable activity recorded.`);
   }

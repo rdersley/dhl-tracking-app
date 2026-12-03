@@ -1,6 +1,7 @@
 import { makeResolver } from "@forge/resolver";
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
+import { DEFAULT_TRACKED_STATUSES, cleanTrackedStatuses } from "./tracker-core.mjs";
 
 const CONFIG_KEY = "dhl-tracking-config";
 const ACTIVITY_LOG_KEY = "dhl-activity-log";
@@ -36,6 +37,14 @@ const DEFAULT_CONFIG = {
     client: ""
   },
   clients: [],
+  trackedStatuses: DEFAULT_TRACKED_STATUSES,
+  resend: {
+    enabled: true,
+    hardwareProjectKey: "HW",
+    hwLinkType: "Cloners",
+    sdLinkType: "Problem/Incident",
+    sdStatusAfterResend: "Sent to Hardware"
+  },
   additionalFieldMappings: [],
   statusMappings: [],
   comments: { enabled: true }
@@ -68,6 +77,8 @@ function mergeConfig(saved = {}) {
       ? saved.additionalFieldMappings.filter((row) => row?.dhlPath || row?.jiraFieldId)
       : [],
     statusMappings: categoryRows(saved.statusMappings),
+    trackedStatuses: cleanTrackedStatuses(saved.trackedStatuses),
+    resend: { ...DEFAULT_CONFIG.resend, ...(saved.resend || {}) },
     comments: { ...DEFAULT_CONFIG.comments, ...(saved.comments || {}) }
   };
 }
@@ -168,6 +179,15 @@ export const handler = makeResolver({
       (row) => row && row.jiraFieldId && row.dhlPath
     );
     config.statusMappings = categoryRows(config.statusMappings);
+    config.trackedStatuses = cleanTrackedStatuses(config.trackedStatuses);
+    const text = (value, fallback, max = 100) => String(value ?? "").trim().slice(0, max) || fallback;
+    config.resend = {
+      enabled: config.resend?.enabled !== false,
+      hardwareProjectKey: text(config.resend?.hardwareProjectKey, "HW", 20).toUpperCase(),
+      hwLinkType: text(config.resend?.hwLinkType, "Cloners"),
+      sdLinkType: text(config.resend?.sdLinkType, "Problem/Incident"),
+      sdStatusAfterResend: String(config.resend?.sdStatusAfterResend ?? "").trim().slice(0, 100)
+    };
 
     await kvs.set(CONFIG_KEY, config);
 
