@@ -14,16 +14,19 @@ export const DEFAULT_ADDRESS_CHECK = {
     city: "customfield_10784",
     postcode: "customfield_10730",
     country: "customfield_10777",
-    phone: "customfield_10782",
+    phone: "customfield_15920", // Phone Number (text)
+    phoneFallback: "customfield_10782", // old number field, used when the text one is empty
   },
   dhl: { enabled: false, environment: "test" },
 };
 
 export function mergeAddressCheck(saved = {}) {
+  const savedFields = { ...(saved?.fields || {}) };
+  if (savedFields.phone === "customfield_10782") delete savedFields.phone; // moved to the text field
   return {
     ...DEFAULT_ADDRESS_CHECK,
     ...(saved || {}),
-    fields: { ...DEFAULT_ADDRESS_CHECK.fields, ...(saved?.fields || {}) },
+    fields: { ...DEFAULT_ADDRESS_CHECK.fields, ...savedFields },
     dhl: { ...DEFAULT_ADDRESS_CHECK.dhl, ...(saved?.dhl || {}) },
   };
 }
@@ -210,7 +213,7 @@ export function readAddress(fields = {}, ids = DEFAULT_ADDRESS_CHECK.fields) {
     postcode: str(get(ids.postcode)),
     countryName: str(countryRaw),
     countryCode: countryCode(countryRaw),
-    phone: str(get(ids.phone)).replace(/\.0+$/, ""),
+    phone: (str(get(ids.phone)) || str(get(ids.phoneFallback))).replace(/\.0+$/, ""),
   };
 }
 

@@ -9,7 +9,7 @@ const ADVANCED_DHL_FIELDS = [
 function option(value,label=value){return value?{label,value}:null;}
 function CollapsibleSection({title,open,onToggle,children}){return <Box><Button appearance="subtle" onClick={onToggle}>{open?`▼ ${title}`:`▶ ${title}`}</Button>{open?<Box>{children}</Box>:null}</Box>}
 
-const ADDRESS_FIELD_LABELS={address1:"Address line 1",address2:"Address line 2",city:"City",postcode:"Postcode / Eircode",country:"Country",phone:"Phone"};
+const ADDRESS_FIELD_LABELS={address1:"Address line 1",address2:"Address line 2",city:"City",postcode:"Postcode / Eircode",country:"Country",phone:"Phone",phoneFallback:"Phone (fallback when empty)"};
 function App(){
  const [config,setConfig]=useState(null),[hasApiKey,setHasApiKey]=useState(false),[apiKey,setApiKey]=useState(""),[metadata,setMetadata]=useState({fields:[],statuses:[]}),[deliveryOptions,setDeliveryOptions]=useState([]),[previewFields,setPreviewFields]=useState([]),[activityLog,setActivityLog]=useState([]),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[testing,setTesting]=useState(false),[message,setMessage]=useState(null),[testTracking,setTestTracking]=useState(""),[hasMyDhl,setHasMyDhl]=useState(false),[myDhlKey,setMyDhlKey]=useState(""),[myDhlSecret,setMyDhlSecret]=useState("");
  const [openSections,setOpenSections]=useState({general:true,resend:false,address:false,api:true,core:true,status:false,advanced:false,log:false});
