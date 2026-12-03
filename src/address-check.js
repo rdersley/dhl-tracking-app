@@ -254,7 +254,11 @@ export async function run(event) {
   const triggered = (settings.triggerText && lower.includes(settings.triggerText.toLowerCase()))
     || (settings.command && lower.includes(settings.command.toLowerCase()));
   if (!triggered) return;
+  await runCheck(issueKey, settings, { notifyCrew: settings.notifyCrew !== false });
+}
 
+// Checks one ticket, posts the internal note and label, and (optionally) messages the crew.
+export async function runCheck(issueKey, settings, { notifyCrew }) {
   try {
     const result = await checkAddress(issueKey, settings);
     const report = formatReport({ ...result, command: settings.command });
@@ -262,7 +266,7 @@ export async function run(event) {
     await setLabel(issueKey, settings.failLabel, result.problems.length > 0);
 
     const extra = [];
-    if (result.crew.length && settings.notifyCrew !== false) {
+    if (result.crew.length && notifyCrew) {
       const reporter = await jira(route`/rest/api/3/issue/${issueKey}?fields=reporter`);
       const name = reporter.data?.fields?.reporter?.displayName || "";
       const error = await addPublicComment(issueKey, crewMessage(name, result.crew, settings.signature));
@@ -279,8 +283,11 @@ export async function run(event) {
       issueKey,
     );
     console.log(`📮 Address check ${issueKey}: ${result.problems.length ? `${result.problems.length} problem(s)` : "passed"}`);
+    return { key: issueKey, passed: !result.problems.length, problems: result.problems };
   } catch (error) {
     console.log(`❌ Address check ${issueKey} failed: ${String(error)}`);
     await logActivity("error", "Address check error", String(error).slice(0, 400), issueKey);
+    return { key: issueKey, error: String(error).slice(0, 200) };
   }
 }
+

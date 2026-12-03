@@ -3,7 +3,7 @@ import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
 import { DEFAULT_TRACKED_STATUSES, cleanTrackedStatuses } from "./tracker-core.mjs";
 import { mergeAddressCheck } from "./address-core.mjs";
-import { MYDHL_KEY_SECRET, MYDHL_SECRET_SECRET } from "./address-check.js";
+import { MYDHL_KEY_SECRET, MYDHL_SECRET_SECRET, runCheck } from "./address-check.js";
 
 const CONFIG_KEY = "dhl-tracking-config";
 const ACTIVITY_LOG_KEY = "dhl-activity-log";
@@ -290,6 +290,42 @@ export const handler = makeResolver({
       }
     }
 
+    // Field-context endpoints need an admin scope the app doesn't have; fall back to
+    // the allowed values in create metadata, which read:jira-work can see.
+    if (!options.length) {
+      const config = await getConfig();
+      const projects = [...new Set([config.projectKey || "SD", config.resend?.hardwareProjectKey || "HW"])];
+      for (const projectKey of projects) {
+        const typesRes = await api.asApp().requestJira(
+          route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes?maxResults=50`,
+          { headers: { Accept: "application/json" } }
+        );
+        if (!typesRes.ok) continue;
+        const types = (await typesRes.json())?.issueTypes || [];
+        for (const type of types.slice(0, 15)) {
+          for (let startAt = 0, page = 0; page < 10; page += 1) {
+            const metaRes = await api.asApp().requestJira(
+              route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes/${type.id}?startAt=${startAt}&maxResults=100`,
+              { headers: { Accept: "application/json" } }
+            );
+            if (!metaRes.ok) break;
+            const data = await metaRes.json();
+            const fields = data?.fields || data?.values || [];
+            const field = fields.find((f) => f?.fieldId === fieldId);
+            if (field) {
+              for (const item of field.allowedValues || []) {
+                if (item?.value) options.push({ id: item.id, value: item.value });
+              }
+              break;
+            }
+            if (data?.isLast !== false || !fields.length) break;
+            startAt += fields.length;
+          }
+        }
+        if (options.length) break;
+      }
+    }
+
     const seen = new Set();
     return options.filter((item) => {
       if (seen.has(item.value)) return false;
@@ -330,6 +366,44 @@ export const handler = makeResolver({
         shipment?.status?.description || shipment?.events?.[0]?.description ||
         "DHL API connection successful."
     };
+  },
+
+  // Admin tool: check a few tickets with an internal note only (no crew message). Called in small batches.
+  async checkAddresses({ payload }) {
+    const keys = String(payload?.keys || "").toUpperCase().match(/[A-Z][A-Z0-9_]+-\d+/g) || [];
+    const config = await getConfig();
+    const settings = mergeAddressCheck(config.addressCheck);
+    const results = [];
+    for (const key of [...new Set(keys)].slice(0, 5)) {
+      results.push(await runCheck(key, settings, { notifyCrew: false }));
+    }
+    return results;
+  },
+
+  // Keys of form tickets not yet sent to Hardware (no HW ticket linked) and not checked yet.
+  async findUncheckedAddressTickets() {
+    const config = await getConfig();
+    const settings = mergeAddressCheck(config.addressCheck);
+    const project = config.projectKey || "SD";
+    const jql = `project = "${project}" AND comment ~ "\\"${settings.triggerText.replace(/"/g, "")}\\"" AND status = "Waiting for Support" ORDER BY created ASC`;
+    const keys = [];
+    let nextPageToken;
+    for (let page = 0; page < 5; page += 1) {
+      const res = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ jql, fields: ["issuelinks", "labels"], maxResults: 100, ...(nextPageToken ? { nextPageToken } : {}) }),
+      });
+      if (!res.ok) throw new Error(`Search failed: ${await res.text()}`);
+      const data = await res.json();
+      for (const issue of data.issues || []) {
+        const hasHw = (issue.fields?.issuelinks || []).some((l) => String(l.inwardIssue?.key || l.outwardIssue?.key || "").startsWith("HW-"));
+        if (!hasHw) keys.push(issue.key);
+      }
+      nextPageToken = data.nextPageToken;
+      if (!nextPageToken) break;
+    }
+    return keys;
   },
 
   async getActivityLog() {
