@@ -21,14 +21,20 @@ export const DEFAULT_ADDRESS_CHECK = {
 };
 
 export function mergeAddressCheck(saved = {}) {
-  const savedFields = { ...(saved?.fields || {}) };
+  // Blank field ids fall back to the defaults (an old save bug stored them as "").
+  const savedFields = Object.fromEntries(
+    Object.entries(saved?.fields || {}).filter(([, value]) => typeof value === "string" && value.trim()),
+  );
   if (savedFields.phone === "customfield_10782") delete savedFields.phone; // moved to the text field
-  return {
+  const merged = {
     ...DEFAULT_ADDRESS_CHECK,
     ...(saved || {}),
     fields: { ...DEFAULT_ADDRESS_CHECK.fields, ...savedFields },
     dhl: { ...DEFAULT_ADDRESS_CHECK.dhl, ...(saved?.dhl || {}) },
   };
+  // The same bug turned "address-check-failed" into "addre--check-failed".
+  if (merged.failLabel === "addre--check-failed") merged.failLabel = DEFAULT_ADDRESS_CHECK.failLabel;
+  return merged;
 }
 
 // Lower-case, no accents, punctuation as spaces, single spaces.

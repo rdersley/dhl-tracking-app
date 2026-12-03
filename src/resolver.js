@@ -194,12 +194,12 @@ export const handler = makeResolver({
     };
 
     const ac = mergeAddressCheck(config.addressCheck);
-    const fieldId = (value) => (/^(customfield_d+|[a-z]+)$/.test(String(value || "")) ? String(value) : "");
+    const fieldId = (value) => (/^(customfield_\d+|[a-z]+)$/.test(String(value || "")) ? String(value) : "");
     config.addressCheck = {
       enabled: ac.enabled !== false,
       triggerText: text(ac.triggerText, "", 200),
       command: text(ac.command, "#check-address", 50),
-      failLabel: text(ac.failLabel, "", 100).replace(/s+/g, "-"),
+      failLabel: text(ac.failLabel, "", 100).replace(/\s+/g, "-"),
       notifyCrew: ac.notifyCrew !== false,
       statusOnFail: String(ac.statusOnFail ?? "").trim().slice(0, 100),
       signature: text(ac.signature, "Retail inMotion Service Desk", 100),

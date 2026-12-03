@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  mergeAddressCheck,
   adfToText, cityMatches, countryCode, formatReport, isOwnReport, lookupPostcode, offlineChecks, readAddress,
 } from "../src/address-core.mjs";
 
@@ -72,4 +73,12 @@ test("phone falls back to the old number field when the text field is empty", as
   assert.equal(readAddress({ [f.phoneFallback]: 353870000000 }, f).phone, "353870000000");
   assert.equal(readAddress({ [f.phone]: "+353 87 000 0000", [f.phoneFallback]: 1 }, f).phone, "+353 87 000 0000");
   assert.equal(mergeAddressCheck({ fields: { phone: "customfield_10782" } }).fields.phone, "customfield_15920");
+});
+
+test("mergeAddressCheck repairs blank field ids and the mangled label from the old save bug", () => {
+  const merged = mergeAddressCheck({ failLabel: "addre--check-failed", fields: { address1: "", city: "", postcode: "customfield_99999" } });
+  assert.equal(merged.failLabel, "address-check-failed");
+  assert.equal(merged.fields.address1, "customfield_10775");
+  assert.equal(merged.fields.city, "customfield_10784");
+  assert.equal(merged.fields.postcode, "customfield_99999");
 });
