@@ -161,6 +161,24 @@ function adfParagraphs(lines) {
   };
 }
 
+// Embedded images/files point at the old ticket's attachments, which Jira
+// rejects on create. Drop them (and any node left empty) from copied ADF.
+const MEDIA_NODES = new Set(["media", "mediaSingle", "mediaGroup", "mediaInline"]);
+export function stripMedia(nodes = []) {
+  const out = [];
+  for (const node of nodes || []) {
+    if (!node || MEDIA_NODES.has(node.type)) continue;
+    if (Array.isArray(node.content)) {
+      const content = stripMedia(node.content);
+      if (!content.length && node.type !== "paragraph") continue;
+      out.push({ ...node, content });
+    } else {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
 export function resendDescription({ oldHwKey, sdKey, trackingNumber, dhlDescription, oldDescription }) {
   const intro = adfParagraphs([
     `The previous shipment for ${oldHwKey} was returned to sender by DHL (tracking ${trackingNumber}).`,
@@ -169,7 +187,8 @@ export function resendDescription({ oldHwKey, sdKey, trackingNumber, dhlDescript
     "Check the delivery address with the customer before dispatch.",
   ].filter((line, index) => index !== 1 || line));
   if (oldDescription?.type === "doc" && Array.isArray(oldDescription.content) && oldDescription.content.length) {
-    intro.content.push({ type: "rule" }, ...oldDescription.content);
+    const kept = stripMedia(oldDescription.content);
+    if (kept.length) intro.content.push({ type: "rule" }, ...kept);
   }
   return intro;
 }
