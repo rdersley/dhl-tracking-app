@@ -12,7 +12,7 @@ import {
   readAddress,
   ZIPPOPOTAM_COUNTRIES,
 } from "./address-core.mjs";
-import { createResendTicket } from "./resend.js";
+import { createResendTicket, transitionTo } from "./resend.js";
 
 export const RESEND_COMMAND = "#resend-hw";
 
@@ -61,8 +61,12 @@ async function checkUk(address) {
   if (live.ok) return { problems: [], source: "postcodes.io (UK postcode exists)" };
   if (live.status === 404) {
     const old = await getJson(`https://api.postcodes.io/terminated_postcodes/${pc}`);
-    if (old.ok) return { problems: [`Postcode "${address.postcode}" is no longer in use (terminated).`], source: "postcodes.io" };
-    return { problems: [`Postcode "${address.postcode}" was not found in the UK postcode list.`], source: "postcodes.io" };
+    if (old.ok) {
+      const text = `Postcode "${address.postcode}" is no longer in use.`;
+      return { problems: [text], crew: [text], source: "postcodes.io" };
+    }
+    const text = `Postcode "${address.postcode}" was not found in the UK postcode list.`;
+    return { problems: [text], crew: [text], source: "postcodes.io" };
   }
   return { problems: [], notes: [`UK postcode lookup unavailable (${live.status}), not checked.`], source: "" };
 }
@@ -82,6 +86,7 @@ async function checkZippopotam(address) {
   if (address.city && places.length && !cityMatches(address.city, places)) {
     const listed = [...new Set(places.map((p) => p.name))].slice(0, 4).join(", ");
     return {
+      crew: [`Postcode "${address.postcode}" does not match the town "${address.city}" (our records show ${listed}).`],
       problems: [`Postcode "${address.postcode}" belongs to ${listed}${places[0]?.state ? ` (${places[0].state})` : ""}, but the city entered is "${address.city}". Fine if it's a district of the same town; otherwise check the postcode.`],
       source: "Zippopotam postcode list",
     };
@@ -107,7 +112,11 @@ async function checkDhl(address, settings) {
   if (result.ok) return { problems: [], source: "DHL Express address validation (DHL delivers to this postcode and city)" };
   if (result.status === 400 || result.status === 404 || result.status === 422) {
     const detail = result.data?.detail || result.data?.title || "address not recognised";
-    return { problems: [`DHL could not validate this postcode and city: ${String(detail).slice(0, 200)}`], source: "DHL Express address validation" };
+    return {
+      problems: [`DHL could not validate this postcode and city: ${String(detail).slice(0, 200)}`],
+      crew: [`Our courier could not confirm postcode "${address.postcode}" for "${address.city}".`],
+      source: "DHL Express address validation",
+    };
   }
   return null; // auth/outage: fall back to the free checks
 }
@@ -118,6 +127,8 @@ export async function checkAddress(issueKey, settings) {
   if (!issue.ok) throw new Error(`Could not read ${issueKey} (${issue.status})`);
   const address = readAddress(issue.data?.fields || {}, ids);
   const { problems, notes } = offlineChecks(address);
+  // Problems clear enough to ask the crew member about (soft ones are for agents only).
+  const crew = [...problems];
 
   let online = null;
   const formatOk = address.postcode && !problems.some((p) => p.includes("Postcode") || p.includes("Eircode"));
@@ -136,12 +147,13 @@ export async function checkAddress(issueKey, settings) {
   }
   if (online) {
     problems.push(...(online.problems || []));
+    crew.push(...(online.crew || []));
     notes.push(...(online.notes || []));
   } else if (address.countryCode && formatOk && !["IE", "MT"].includes(address.countryCode)) {
     notes.push(`The postcode format was checked, but not against a postcode list for ${address.countryName}.`);
   }
 
-  return { address, problems, notes, source: online?.source || "" };
+  return { address, problems, crew, notes, source: online?.source || "" };
 }
 
 async function addInternalComment(issueKey, text) {
@@ -157,6 +169,27 @@ async function addInternalComment(issueKey, text) {
     }),
   });
   return plain.ok;
+}
+
+function crewMessage(name, crewProblems, signature) {
+  return [
+    `Hello ${name || ""},`.replace(" ,", ","),
+    "",
+    "Before we send your replacement device, please check the delivery address on your request. Our courier may not be able to deliver to it:",
+    ...crewProblems.map((p) => `• ${p}`),
+    "",
+    "Please reply to this message with your full, correct address: street, town, postcode and country, plus a phone number with country code. If the address is correct, reply \"Address correct\".",
+    "",
+    signature || "Retail inMotion Service Desk",
+  ].join("\n");
+}
+
+async function addPublicComment(issueKey, text) {
+  const result = await jira(route`/rest/servicedeskapi/request/${issueKey}/comment`, {
+    method: "POST",
+    body: JSON.stringify({ public: true, body: text }),
+  });
+  return result.ok ? null : `crew message failed (${result.status})`;
 }
 
 async function setLabel(issueKey, label, present) {
@@ -227,10 +260,22 @@ export async function run(event) {
     const report = formatReport({ ...result, command: settings.command });
     await addInternalComment(issueKey, report);
     await setLabel(issueKey, settings.failLabel, result.problems.length > 0);
+
+    const extra = [];
+    if (result.crew.length && settings.notifyCrew !== false) {
+      const reporter = await jira(route`/rest/api/3/issue/${issueKey}?fields=reporter`);
+      const name = reporter.data?.fields?.reporter?.displayName || "";
+      const error = await addPublicComment(issueKey, crewMessage(name, result.crew, settings.signature));
+      extra.push(error || "Crew member asked to confirm the address.");
+      if (!error && settings.statusOnFail) {
+        const moveError = await transitionTo(issueKey, settings.statusOnFail);
+        extra.push(moveError ? `Not moved to ${settings.statusOnFail}: ${moveError}.` : `Moved to ${settings.statusOnFail}.`);
+      }
+    }
     await logActivity(
       result.problems.length ? "warning" : "info",
       result.problems.length ? "Address check failed" : "Address check passed",
-      result.problems.length ? result.problems.join(" ").slice(0, 400) : (result.source || "Format checks passed."),
+      result.problems.length ? [...result.problems, ...extra].join(" ").slice(0, 400) : (result.source || "Format checks passed."),
       issueKey,
     );
     console.log(`📮 Address check ${issueKey}: ${result.problems.length ? `${result.problems.length} problem(s)` : "passed"}`);

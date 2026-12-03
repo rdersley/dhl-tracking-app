@@ -72,7 +72,7 @@ async function creatableFieldIds(projectKey, issueTypeId) {
   return ids;
 }
 
-async function transitionTo(issueKey, targetName) {
+export async function transitionTo(issueKey, targetName) {
   if (!targetName) return "not configured";
   const list = await jira(route`/rest/api/3/issue/${issueKey}/transitions`);
   if (!list.ok) return `could not read transitions (${list.status})`;

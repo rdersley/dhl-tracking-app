@@ -200,6 +200,9 @@ export const handler = makeResolver({
       triggerText: text(ac.triggerText, "", 200),
       command: text(ac.command, "#check-address", 50),
       failLabel: text(ac.failLabel, "", 100).replace(/s+/g, "-"),
+      notifyCrew: ac.notifyCrew !== false,
+      statusOnFail: String(ac.statusOnFail ?? "").trim().slice(0, 100),
+      signature: text(ac.signature, "Retail inMotion Service Desk", 100),
       fields: Object.fromEntries(Object.entries(ac.fields).map(([k, v]) => [k, fieldId(v)])),
       dhl: { enabled: Boolean(ac.dhl?.enabled), environment: ac.dhl?.environment === "production" ? "production" : "test" }
     };

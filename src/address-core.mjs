@@ -5,6 +5,9 @@ export const DEFAULT_ADDRESS_CHECK = {
   triggerText: "Address Details added",
   command: "#check-address",
   failLabel: "address-check-failed",
+  notifyCrew: true,
+  statusOnFail: "Awaiting Customer Feedback",
+  signature: "Retail inMotion Service Desk",
   fields: {
     address1: "customfield_10775",
     address2: "customfield_10780",
