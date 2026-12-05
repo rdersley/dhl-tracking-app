@@ -2,6 +2,8 @@ import { makeResolver } from "@forge/resolver";
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
 import { DEFAULT_TRACKED_STATUSES, cleanTrackedStatuses } from "./tracker-core.mjs";
+import { mergeAddressCheck } from "./address-core.mjs";
+import { MYDHL_KEY_SECRET, MYDHL_SECRET_SECRET, runCheck } from "./address-check.js";
 
 const CONFIG_KEY = "dhl-tracking-config";
 const ACTIVITY_LOG_KEY = "dhl-activity-log";
@@ -79,6 +81,7 @@ function mergeConfig(saved = {}) {
     statusMappings: categoryRows(saved.statusMappings),
     trackedStatuses: cleanTrackedStatuses(saved.trackedStatuses),
     resend: { ...DEFAULT_CONFIG.resend, ...(saved.resend || {}) },
+    addressCheck: mergeAddressCheck(saved.addressCheck),
     comments: { ...DEFAULT_CONFIG.comments, ...(saved.comments || {}) }
   };
 }
@@ -161,6 +164,7 @@ export const handler = makeResolver({
     return {
       config: await getConfig(),
       hasApiKey: Boolean(await kvs.getSecret(DHL_API_KEY_SECRET)),
+      hasMyDhl: Boolean((await kvs.getSecret(MYDHL_KEY_SECRET)) && (await kvs.getSecret(MYDHL_SECRET_SECRET))),
       standardCategories: STANDARD_DHL_CATEGORIES
     };
   },
@@ -189,10 +193,40 @@ export const handler = makeResolver({
       sdStatusAfterResend: String(config.resend?.sdStatusAfterResend ?? "").trim().slice(0, 100)
     };
 
+    const ac = mergeAddressCheck(config.addressCheck);
+    const fieldId = (value) => (/^(customfield_\d+|[a-z]+)$/.test(String(value || "")) ? String(value) : "");
+    config.addressCheck = {
+      enabled: ac.enabled !== false,
+      triggerText: text(ac.triggerText, "", 200),
+      command: text(ac.command, "#check-address", 50),
+      failLabel: text(ac.failLabel, "", 100).replace(/\s+/g, "-"),
+      notifyCrew: ac.notifyCrew !== false,
+      statusOnFail: String(ac.statusOnFail ?? "").trim().slice(0, 100),
+      signature: text(ac.signature, "Retail inMotion Service Desk", 100),
+      fields: Object.fromEntries(Object.entries(ac.fields).map(([k, v]) => [k, fieldId(v)])),
+      dhl: { enabled: Boolean(ac.dhl?.enabled), environment: ac.dhl?.environment === "production" ? "production" : "test" }
+    };
+
     await kvs.set(CONFIG_KEY, config);
 
+    const myKey = payload?.myDhlKey?.trim();
+    const mySecret = payload?.myDhlSecret?.trim();
+    // Only replace MyDHL credentials as a pair: browser autofill can fill the key box on its own.
+    if (myKey && mySecret) {
+      await kvs.setSecret(MYDHL_KEY_SECRET, myKey);
+      await kvs.setSecret(MYDHL_SECRET_SECRET, mySecret);
+    }
+
     const apiKey = payload?.dhlApiKey?.trim();
-    if (apiKey) await kvs.setSecret(DHL_API_KEY_SECRET, apiKey);
+    // Check a new tracking key with DHL first, so a browser-autofilled value can't replace a working key.
+    let keyRejected = false;
+    if (apiKey) {
+      const probe = await api.fetch(`${config.dhlBaseUrl || "https://api-eu.dhl.com/track/shipments"}?trackingNumber=0000000000`, {
+        headers: { "DHL-API-Key": apiKey, Accept: "application/json" }
+      });
+      keyRejected = probe.status === 401 || probe.status === 403;
+      if (!keyRejected) await kvs.setSecret(DHL_API_KEY_SECRET, apiKey);
+    }
 
     const log = (await kvs.get(ACTIVITY_LOG_KEY)) || [];
     log.unshift({
@@ -205,7 +239,9 @@ export const handler = makeResolver({
 
     return {
       ok: true,
-      hasApiKey: Boolean(apiKey || (await kvs.getSecret(DHL_API_KEY_SECRET)))
+      keyRejected,
+      hasApiKey: Boolean(await kvs.getSecret(DHL_API_KEY_SECRET)),
+      hasMyDhl: Boolean((await kvs.getSecret(MYDHL_KEY_SECRET)) && (await kvs.getSecret(MYDHL_SECRET_SECRET)))
     };
   },
 
@@ -266,6 +302,42 @@ export const handler = makeResolver({
       }
     }
 
+    // Field-context endpoints need an admin scope the app doesn't have; fall back to
+    // the allowed values in create metadata, which read:jira-work can see.
+    if (!options.length) {
+      const config = await getConfig();
+      const projects = [...new Set([config.projectKey || "SD", config.resend?.hardwareProjectKey || "HW"])];
+      for (const projectKey of projects) {
+        const typesRes = await api.asApp().requestJira(
+          route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes?maxResults=50`,
+          { headers: { Accept: "application/json" } }
+        );
+        if (!typesRes.ok) continue;
+        const types = (await typesRes.json())?.issueTypes || [];
+        for (const type of types.slice(0, 15)) {
+          for (let startAt = 0, page = 0; page < 10; page += 1) {
+            const metaRes = await api.asApp().requestJira(
+              route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes/${type.id}?startAt=${startAt}&maxResults=100`,
+              { headers: { Accept: "application/json" } }
+            );
+            if (!metaRes.ok) break;
+            const data = await metaRes.json();
+            const fields = data?.fields || data?.values || [];
+            const field = fields.find((f) => f?.fieldId === fieldId);
+            if (field) {
+              for (const item of field.allowedValues || []) {
+                if (item?.value) options.push({ id: item.id, value: item.value });
+              }
+              break;
+            }
+            if (data?.isLast !== false || !fields.length) break;
+            startAt += fields.length;
+          }
+        }
+        if (options.length) break;
+      }
+    }
+
     const seen = new Set();
     return options.filter((item) => {
       if (seen.has(item.value)) return false;
@@ -306,6 +378,44 @@ export const handler = makeResolver({
         shipment?.status?.description || shipment?.events?.[0]?.description ||
         "DHL API connection successful."
     };
+  },
+
+  // Admin tool: check a few tickets with an internal note only (no crew message). Called in small batches.
+  async checkAddresses({ payload }) {
+    const keys = String(payload?.keys || "").toUpperCase().match(/[A-Z][A-Z0-9_]+-\d+/g) || [];
+    const config = await getConfig();
+    const settings = mergeAddressCheck(config.addressCheck);
+    const results = [];
+    for (const key of [...new Set(keys)].slice(0, 5)) {
+      results.push(await runCheck(key, settings, { notifyCrew: false }));
+    }
+    return results;
+  },
+
+  // Keys of form tickets not yet sent to Hardware (no HW ticket linked) and not checked yet.
+  async findUncheckedAddressTickets() {
+    const config = await getConfig();
+    const settings = mergeAddressCheck(config.addressCheck);
+    const project = config.projectKey || "SD";
+    const jql = `project = "${project}" AND comment ~ "\\"${settings.triggerText.replace(/"/g, "")}\\"" AND status = "Waiting for Support" ORDER BY created ASC`;
+    const keys = [];
+    let nextPageToken;
+    for (let page = 0; page < 5; page += 1) {
+      const res = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ jql, fields: ["issuelinks", "labels"], maxResults: 100, ...(nextPageToken ? { nextPageToken } : {}) }),
+      });
+      if (!res.ok) throw new Error(`Search failed: ${await res.text()}`);
+      const data = await res.json();
+      for (const issue of data.issues || []) {
+        const hasHw = (issue.fields?.issuelinks || []).some((l) => String(l.inwardIssue?.key || l.outwardIssue?.key || "").startsWith("HW-"));
+        if (!hasHw) keys.push(issue.key);
+      }
+      nextPageToken = data.nextPageToken;
+      if (!nextPageToken) break;
+    }
+    return keys;
   },
 
   async getActivityLog() {

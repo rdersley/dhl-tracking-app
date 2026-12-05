@@ -364,7 +364,7 @@ async function searchEligibleIssues(config) {
 
 export async function run() {
   pendingActivity = [];
-  console.log("DHL Tracking App v6.5 - tracks selected Jira statuses");
+  console.log("DHL Tracking App v6.6 - tracks selected Jira statuses, checks addresses");
 
   const config = await getConfig();
   if (!config.enabled) {
@@ -551,7 +551,7 @@ export async function run() {
     }
   }
 
-  console.log("✅ DHL Tracking v6.5 scheduler complete");
+  console.log("✅ DHL Tracking v6.6 scheduler complete");
   if (pendingActivity.length > 0) {
     await activity("info", "Scheduler complete", `${toProcess.length} issue(s) checked; notable activity recorded.`);
   }

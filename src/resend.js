@@ -72,7 +72,7 @@ async function creatableFieldIds(projectKey, issueTypeId) {
   return ids;
 }
 
-async function transitionTo(issueKey, targetName) {
+export async function transitionTo(issueKey, targetName) {
   if (!targetName) return "not configured";
   const list = await jira(route`/rest/api/3/issue/${issueKey}/transitions`);
   if (!list.ok) return `could not read transitions (${list.status})`;
@@ -140,9 +140,13 @@ export async function createResendTicket({ sdKey, trackingNumber, dhlDescription
   const warnings = [];
   if (!created.ok) {
     // One bad copied value rejects the whole create: retry with just the essentials.
-    warnings.push(`Full copy rejected (${created.status}); created with summary and description only.`);
+    warnings.push(`Full copy rejected (${created.status}); created with summary and a short description only.`);
     log?.(`⚠️ Re-send create with copied fields failed for ${oldHwKey}: ${String(created.text).slice(0, 400)}`);
-    created = await jira(route`/rest/api/3/issue`, { method: "POST", body: JSON.stringify({ fields: base }) });
+    const minimal = { ...base };
+    if (minimal.description) {
+      minimal.description = resendDescription({ oldHwKey, sdKey, trackingNumber, dhlDescription, oldDescription: null });
+    }
+    created = await jira(route`/rest/api/3/issue`, { method: "POST", body: JSON.stringify({ fields: minimal }) });
   }
   if (!created.ok) {
     return { skipped: true, reason: `Could not create re-send ticket (${created.status}): ${String(created.text).slice(0, 300)}` };

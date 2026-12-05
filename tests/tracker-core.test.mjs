@@ -159,3 +159,16 @@ test("terminal markers are per shipment, old bare keys still count", () => {
   assert.equal(isTerminal(set, "SD-1", "222"), false);
   assert.equal(isTerminal(set, "SD-9", "anything"), true);
 });
+
+test("embedded images are removed from the copied description", async () => {
+  const { resendDescription } = await import("../src/tracker-core.mjs");
+  const old = { type: "doc", version: 1, content: [
+    { type: "paragraph", content: [{ type: "text", text: "Keep me" }] },
+    { type: "mediaSingle", content: [{ type: "media", attrs: { id: "x", type: "file" } }] },
+    { type: "bulletList", content: [{ type: "listItem", content: [{ type: "mediaGroup", content: [{ type: "media" }] }] }] },
+  ] };
+  const text = JSON.stringify(resendDescription({ oldHwKey: "HW-1", sdKey: "SD-1", trackingNumber: "1", oldDescription: old }));
+  assert.ok(text.includes("Keep me"));
+  assert.ok(!text.includes("media"));
+  assert.ok(!text.includes("bulletList"));
+});
