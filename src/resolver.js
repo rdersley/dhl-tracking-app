@@ -218,7 +218,15 @@ export const handler = makeResolver({
     }
 
     const apiKey = payload?.dhlApiKey?.trim();
-    if (apiKey) await kvs.setSecret(DHL_API_KEY_SECRET, apiKey);
+    // Check a new tracking key with DHL first, so a browser-autofilled value can't replace a working key.
+    let keyRejected = false;
+    if (apiKey) {
+      const probe = await api.fetch(`${config.dhlBaseUrl || "https://api-eu.dhl.com/track/shipments"}?trackingNumber=0000000000`, {
+        headers: { "DHL-API-Key": apiKey, Accept: "application/json" }
+      });
+      keyRejected = probe.status === 401 || probe.status === 403;
+      if (!keyRejected) await kvs.setSecret(DHL_API_KEY_SECRET, apiKey);
+    }
 
     const log = (await kvs.get(ACTIVITY_LOG_KEY)) || [];
     log.unshift({
@@ -231,7 +239,8 @@ export const handler = makeResolver({
 
     return {
       ok: true,
-      hasApiKey: Boolean(apiKey || (await kvs.getSecret(DHL_API_KEY_SECRET))),
+      keyRejected,
+      hasApiKey: Boolean(await kvs.getSecret(DHL_API_KEY_SECRET)),
       hasMyDhl: Boolean((await kvs.getSecret(MYDHL_KEY_SECRET)) && (await kvs.getSecret(MYDHL_SECRET_SECRET)))
     };
   },
