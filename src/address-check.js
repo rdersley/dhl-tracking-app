@@ -118,7 +118,10 @@ async function checkDhl(address, settings) {
       source: "DHL Express address validation",
     };
   }
-  return null; // auth/outage: fall back to the free checks
+  // Auth/limit/outage: fall back to the free checks, but say why.
+  const why = result.data?.detail || result.data?.title || result.data?.message || "";
+  console.warn(`MyDHL address-validate HTTP ${result.status} ${String(why).slice(0, 200)}`);
+  return { unavailable: `DHL address check unavailable (HTTP ${result.status}${why ? `: ${String(why).slice(0, 120)}` : ""}); used the free postcode list instead.` };
 }
 
 export async function checkAddress(issueKey, settings) {
@@ -134,7 +137,13 @@ export async function checkAddress(issueKey, settings) {
   const formatOk = address.postcode && !problems.some((p) => p.includes("Postcode") || p.includes("Eircode"));
   if (address.countryCode && address.city) {
     if (settings.dhl?.enabled) {
-      try { online = await checkDhl(address, settings); } catch (error) { notes.push(`DHL check failed: ${String(error).slice(0, 120)}`); }
+      try {
+        online = await checkDhl(address, settings);
+        if (online?.unavailable) { notes.push(online.unavailable); online = null; }
+        else if (!online) notes.push("DHL check skipped: no MyDHL credentials saved.");
+      } catch (error) {
+        notes.push(`DHL check failed: ${String(error).slice(0, 120)}`);
+      }
     }
     if (!online && formatOk) {
       try {
