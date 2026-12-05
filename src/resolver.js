@@ -211,8 +211,11 @@ export const handler = makeResolver({
 
     const myKey = payload?.myDhlKey?.trim();
     const mySecret = payload?.myDhlSecret?.trim();
-    if (myKey) await kvs.setSecret(MYDHL_KEY_SECRET, myKey);
-    if (mySecret) await kvs.setSecret(MYDHL_SECRET_SECRET, mySecret);
+    // Only replace MyDHL credentials as a pair: browser autofill can fill the key box on its own.
+    if (myKey && mySecret) {
+      await kvs.setSecret(MYDHL_KEY_SECRET, myKey);
+      await kvs.setSecret(MYDHL_SECRET_SECRET, mySecret);
+    }
 
     const apiKey = payload?.dhlApiKey?.trim();
     if (apiKey) await kvs.setSecret(DHL_API_KEY_SECRET, apiKey);
